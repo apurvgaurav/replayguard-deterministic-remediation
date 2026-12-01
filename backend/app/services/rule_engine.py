@@ -22,10 +22,9 @@ class RuleEngine:
         Scans code using regex patterns from the rules database.
         Returns the first matched rule, or None if safe.
         """
-        for rule in self.rules:
-            pattern = rule.get("pattern", "")
-            if pattern:
-                # Use multiline and dotall flag for multi-line code blocks
-                if re.search(pattern, code, re.MULTILINE | re.DOTALL):
-                    return rule
-        return None
+        return next(iter(self.scan_all(code)), None)
+
+    def scan_all(self, code):
+        """Return each configured rule that still matches, in policy order."""
+        return [rule for rule in self.rules if rule.get("pattern")
+                and re.search(rule["pattern"], code, re.MULTILINE | re.DOTALL)]

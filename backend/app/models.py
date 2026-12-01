@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 
 class Scenario(BaseModel):
@@ -44,7 +44,13 @@ class LedgerRecord(BaseModel):
     template_hash: Optional[str] = None
     template_postconditions_passed: Optional[bool] = None
 
+    record_state: Optional[str] = None
+    comparison_policy: Optional[str] = None
+    unresolved_rule_ids: List[str] = Field(default_factory=list)
+
 class ScanResponse(BaseModel):
+    unresolved_rule_ids: List[str] = Field(default_factory=list)
+    comparison_policy: str = "exact-utf8/v2"
     original_code: str
     remediated_code: Optional[str] = None
     patch_run_1: Optional[str] = None

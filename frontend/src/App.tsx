@@ -66,6 +66,7 @@ interface ScanResponse {
   ledger_record: LedgerRecord;
   gate_decision: string;
   explanation: string | null;
+  unresolved_rule_ids?: string[];
   reason_code: string | null;
   template_version?: string | null;
   template_hash?: string | null;
@@ -156,7 +157,7 @@ export default function App() {
     setResponse(null);
     setActiveStep(1); // Scanning
     await new Promise(r => setTimeout(r, 600));
-    setActiveStep(2); // Normalizing
+    setActiveStep(2); // Inspecting source
     await new Promise(r => setTimeout(r, 600));
 
     try {
@@ -399,7 +400,7 @@ export default function App() {
                   <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs ${activeStep >= 2 ? 'bg-blue-500 text-white' : 'bg-slate-800 text-slate-400'}`}>
                     2
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-2 font-bold uppercase tracking-wider">Normalize</span>
+                  <span className="text-[10px] text-slate-400 mt-2 font-bold uppercase tracking-wider">Read source</span>
                 </div>
 
                 <div className="flex flex-col items-center text-center">
@@ -495,8 +496,8 @@ export default function App() {
                     </h3>
                     <p className="text-slate-300 text-xs mt-1 font-medium">
                       {response.gate_decision === 'ALLOW' && 'Replay verified. Ledger evidence committed.'}
-                      {response.gate_decision === 'BLOCK' && 'Replay mismatch detected. Change cannot proceed.'}
-                      {response.gate_decision === 'REVIEW' && 'No deterministic remediation template available. Human review required.'}
+                      {response.gate_decision === 'BLOCK' && 'Verification failed. Change withheld.'}
+                      {response.gate_decision === 'REVIEW' && 'Human review required before this change can advance.'}
                     </p>
                   </div>
                 </div>
@@ -574,12 +575,10 @@ export default function App() {
                   <Database className="w-4 h-4 text-blue-400" /> What Happened
                 </h4>
                 <p className="text-xs text-slate-300 leading-relaxed font-normal">
-                  {response.gate_decision === 'ALLOW' && 
-                    'ReplayGuard detected the issue, applied a deterministic remediation template, replayed the patch twice, verified both outputs matched, and committed ledger evidence.'}
-                  {response.gate_decision === 'BLOCK' && 
-                    'ReplayGuard detected a replay mismatch. Since the second patch output did not match the first one, the merge gate blocked the change.'}
-                  {response.gate_decision === 'REVIEW' && 
-                    'ReplayGuard detected an issue, but no deterministic remediation template was available. The change was routed to human review.'}
+                  {response.explanation}
+                  {Boolean(response.unresolved_rule_ids?.length) && (
+                    <span className="block mt-2">Remaining configured findings: {response.unresolved_rule_ids?.join(', ')}</span>
+                  )}
                 </p>
               </div>
 

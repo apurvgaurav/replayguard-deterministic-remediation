@@ -5,7 +5,7 @@ from typing import Tuple, Dict, Any, Optional
 class ByteComparator:
     @staticmethod
     def compute_sha256(content: str) -> str:
-        if not content:
+        if content is None:
             return ""
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
@@ -19,8 +19,8 @@ class ByteComparator:
                 "is_match": False,
                 "diff": "One or both patch runs failed to generate.",
                 "size_diff_bytes": 0,
-                "run_1_hash": self.compute_sha256(patch_1 or ""),
-                "run_2_hash": self.compute_sha256(patch_2 or "")
+                "run_1_hash": self.compute_sha256(patch_1),
+                "run_2_hash": self.compute_sha256(patch_2)
             }
 
         # Byte-level check
