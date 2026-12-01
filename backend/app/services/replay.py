@@ -1,6 +1,5 @@
 import uuid
 from typing import Tuple, Optional
-from app.services.normalize import normalize_code
 from app.services.template_engine import TemplateEngine
 
 class ReplayController:
@@ -19,25 +18,17 @@ class ReplayController:
         If simulate_non_determinism is True, Run 2 will include a non-deterministic token/comment
         to trigger a byte-level mismatch.
         """
-        normalized_input = normalize_code(code)
-
         run_1_status = {}
         run_2_status = {}
 
         # Run 1
-        patch_1 = self.template_engine.apply_remediation(rule_id, normalized_input, run_1_status)
-        if patch_1:
-            patch_1 = normalize_code(patch_1)
+        patch_1 = self.template_engine.apply_remediation(rule_id, code, run_1_status)
 
         # Run 2
-        patch_2 = self.template_engine.apply_remediation(rule_id, normalized_input, run_2_status)
-        if patch_2:
-            patch_2 = normalize_code(patch_2)
-            if simulate_non_determinism:
-                # Inject a dynamic/random identifier as a comment to simulate LLM/non-deterministic noise
-                random_token = uuid.uuid4().hex[:8]
-                patch_2 += f"\n\n# ReplayGuard Controlled Fault Injection: {random_token}"
-                patch_2 = normalize_code(patch_2)
+        patch_2 = self.template_engine.apply_remediation(rule_id, code, run_2_status)
+        if patch_2 is not None and simulate_non_determinism:
+            random_token = uuid.uuid4().hex[:8]
+            patch_2 += f"\n\n# ReplayGuard Controlled Fault Injection: {random_token}"
 
         if status is not None:
             p1_tid = run_1_status.get("template_id")

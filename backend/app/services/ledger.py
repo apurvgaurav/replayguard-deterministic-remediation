@@ -3,6 +3,7 @@ import hashlib
 import os
 import tempfile
 import threading
+from contextlib import contextmanager
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,25 +21,53 @@ class LedgerService:
         self.lock = threading.RLock()
         self._ensure_ledger_file()
 
+    @contextmanager
+    def _writer(self):
+        # Lock a stable sibling: replacing the JSON file changes its inode.
+        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock, open(str(self.ledger_path) + ".lock", "a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+                if not lock.tell():
+                    lock.write(b"0")
+                    lock.flush()
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    def _write_history(self, rows):
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.ledger_path.parent,
+                                             delete=False, suffix=".tmp") as out:
+                temp = Path(out.name)
+                json.dump(rows, out, indent=2)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temp, self.ledger_path)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+
     def _ensure_ledger_file(self):
-        if not self.ledger_path.exists():
-            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-            temp_file_path = None
-            try:
-                temp_dir = self.ledger_path.parent
-                with tempfile.NamedTemporaryFile('w', dir=temp_dir, delete=False, suffix=".tmp") as temp_file:
-                    temp_file_path = Path(temp_file.name)
-                    json.dump([], temp_file)
-                    temp_file.flush()
-                    os.fsync(temp_file.fileno())
-                os.replace(temp_file_path, self.ledger_path)
-            except Exception as e:
-                if temp_file_path and temp_file_path.exists():
-                    try:
-                        os.unlink(temp_file_path)
-                    except Exception:
-                        pass
-                raise LedgerPersistenceError(f"Failed to initialize ledger file: {e}") from e
+        with self._writer():
+            if not self.ledger_path.exists():
+                self._write_history([])
+
+    def clear(self):
+        with self._writer():
+            self._write_history([])
 
     def _get_history_strict(self) -> List[Dict[str, Any]]:
         """
@@ -69,6 +98,11 @@ class LedgerService:
             return []
 
     def _compute_record_hash(self, record: Dict[str, Any]) -> str:
+        if record.get("comparison_policy") == "exact-utf8/v2":
+            data = {key: value for key, value in record.items() if key != "ledger_hash"}
+            encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(encoded).hexdigest()
+        # Retain the hash format used by older history entries.
         record_id = record.get("record_id")
         timestamp = record.get("timestamp")
         orig_hash = record.get("original_code_hash")
@@ -100,7 +134,8 @@ class LedgerService:
         reason_code: Optional[str] = None,
         template_version: Optional[str] = None,
         template_hash: Optional[str] = None,
-        template_postconditions_passed: Optional[bool] = None
+        template_postconditions_passed: Optional[bool] = None,
+        unresolved_rule_ids: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """
         Generates a cryptographic ledger record of the pipeline run.
@@ -114,6 +149,9 @@ class LedgerService:
 
         record = {
             "record_id": record_id,
+            "record_state": "candidate",
+            "comparison_policy": "exact-utf8/v2",
+            "unresolved_rule_ids": list(unresolved_rule_ids or []),
             "timestamp": timestamp,
             "original_code_hash": orig_hash,
             "rule_id": rule_id,
@@ -130,65 +168,45 @@ class LedgerService:
         record["ledger_hash"] = self._compute_record_hash(record)
         return record
 
+    def with_state(self, record, **changes):
+        changed = {**record, **changes}
+        changed["ledger_hash"] = self._compute_record_hash(changed)
+        return changed
+
+    def failure_record(self, record):
+        decision = "BLOCK" if record["gate_decision"] == "ALLOW" else record["gate_decision"]
+        reason = "EVIDENCE_PERSISTENCE_FAILED" if record["gate_decision"] == "ALLOW" else record["reason_code"]
+        return self.with_state(record, gate_decision=decision, reason_code=reason,
+                               record_state="failed", evidence_persisted=False)
+
     def save_record(self, record: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Atomically saves the record to the history ledger file and verifies it by reading it back.
-        """
-        # Create a separate persisted_record copy with evidence_persisted=True before serialization
-        persisted_record = dict(record)
-        persisted_record["evidence_persisted"] = True
-
-        with self.lock:
-            history = self._get_history_strict()
-            history.insert(0, persisted_record)  # Newest first
-            history = history[:50]
-
-            temp_file_path = None
-            try:
-                temp_dir = self.ledger_path.parent
-                with tempfile.NamedTemporaryFile('w', dir=temp_dir, delete=False, suffix=".tmp") as temp_file:
-                    temp_file_path = Path(temp_file.name)
-                    json.dump(history, temp_file, indent=2)
-                    temp_file.flush()
-                    os.fsync(temp_file.fileno())
-                os.replace(temp_file_path, self.ledger_path)
-            except Exception as e:
-                if temp_file_path and temp_file_path.exists():
+        """Publish a final decision only after the pending evidence survives readback."""
+        if record["ledger_hash"] != self._compute_record_hash(record):
+            raise LedgerPersistenceError("Verification failed: candidate hash mismatch.")
+        pending = self.with_state(record, record_state="pending", gate_decision="PENDING",
+                                  reason_code="AWAITING_READBACK", evidence_persisted=False)
+        final = self.with_state(record, record_state="final", evidence_persisted=True)
+        try:
+            with self._writer():
+                previous = self._get_history_strict()[:49]
+                self._write_history([pending, *previous])
+                try:
+                    saved = self._get_history_strict()
+                    if not saved or self._compute_record_hash(saved[0]) != saved[0].get("ledger_hash"):
+                        raise LedgerPersistenceError("Verification failed: recomputed ledger hash does not match stored ledger hash.")
+                    if saved[0] != pending:
+                        raise LedgerPersistenceError("Verification failed: readback differs from this run.")
+                    self._write_history([final, *previous])
+                except (OSError, ValueError, LedgerPersistenceError) as error:
+                    # When storage stays unavailable, the only published row is PENDING.
                     try:
-                        os.unlink(temp_file_path)
-                    except Exception:
+                        self._write_history([self.failure_record(record), *previous])
+                    except OSError:
                         pass
-                raise LedgerPersistenceError(f"Failed to write ledger history file: {e}") from e
-
-            # Read the saved ledger back using strict mode and verify the newest record
-            try:
-                saved_history = self._get_history_strict()
-                if not saved_history:
-                    raise LedgerPersistenceError("Verification failed: saved history is empty.")
-
-                newest_record = saved_history[0]
-                expected_id = persisted_record["record_id"]
-                expected_hash = persisted_record["ledger_hash"]
-                expected_timestamp = persisted_record["timestamp"]
-
-                # 1. Recompute ledger hash from persisted fields of newest_record
-                recomputed_hash = self._compute_record_hash(newest_record)
-
-                # 2. Compare recomputed hash with newest_record["ledger_hash"] and expected_hash
-                if recomputed_hash != newest_record.get("ledger_hash"):
-                    raise LedgerPersistenceError("Verification failed: recomputed ledger hash does not match stored ledger hash.")
-
-                if (newest_record.get("record_id") != expected_id or
-                    newest_record.get("ledger_hash") != expected_hash or
-                    newest_record.get("timestamp") != expected_timestamp or
-                    newest_record.get("evidence_persisted") is not True):
-                    raise LedgerPersistenceError("Verification failed: newest record in saved ledger does not match the persisted record.")
-            except Exception as e:
-                if not isinstance(e, LedgerPersistenceError):
-                    raise LedgerPersistenceError(f"Verification readback failed: {e}") from e
-                raise
-
-        return persisted_record
+                    raise LedgerPersistenceError(str(error)) from error
+        except OSError as error:
+            raise LedgerPersistenceError(f"Ledger write failed: {error}") from error
+        return final
 
     def record_run(
         self,

@@ -1,8 +1,64 @@
+import ast
+import io
+import tokenize
 import re
 import json
 import hashlib
 from pathlib import Path
 from typing import Optional, Dict, Any
+
+def replace_code(pattern, replacement, source, expected):
+    """Edit a configured code span only. Preserve unrelated source bytes."""
+    matches = list(re.finditer(pattern, source, re.MULTILINE))
+    if len(matches) != expected:
+        return None
+    lines = source.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    protected = [
+        (offsets[t.start[0]-1]+t.start[1], offsets[t.end[0]-1]+t.end[1])
+        for t in tokenize.generate_tokens(io.StringIO(source).readline)
+        if t.type in (tokenize.STRING, tokenize.COMMENT)
+    ]
+    for match in matches:
+        start = match.start() + len(match.group()) - len(match.group().lstrip())
+        if any(left <= start < right for left, right in protected):
+            return None
+    for match in reversed(matches):
+        text = match.expand(replacement)
+        if "\r\n" in source:
+            text = text.replace("\n", "\r\n")
+        source = source[:match.start()] + text + source[match.end():]
+    return source
+
+
+def add_module_import(source, statement):
+    """Insert after leading directives, the module docstring and future imports."""
+    tree = ast.parse(source)
+    body = list(tree.body)
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        body.pop(0)
+    while body and isinstance(body[0], ast.ImportFrom) and body[0].module == "__future__":
+        body.pop(0)
+    if not body:
+        raise ValueError("No statement to remediate")
+    module = ast.parse(statement).body[0].names[0].name
+    for node in body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            break
+        if isinstance(node, ast.Import) and any(n.name == module and n.asname is None for n in node.names):
+            return source
+    lines = source.splitlines(keepends=True)
+    first = body[0]
+    line = min([first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])])
+    # A future import or docstring can share a physical line with the first statement.
+    if first.col_offset and line == first.lineno:
+        raise ValueError("Ambiguous module preamble")
+    newline = "\r\n" if "\r\n" in source else "\n"
+    lines.insert(line - 1, statement + newline)
+    return "".join(lines)
+
 
 class TemplateEngine:
     def __init__(self):
@@ -49,8 +105,8 @@ class TemplateEngine:
             additional_imports = template.get("additional_imports", [])
 
             # 1. Primary replacement using re.subn
-            patched_code, primary_count = re.subn(search_pattern, replace_pattern, code, flags=re.MULTILINE)
-            if primary_count != expected_primary_count:
+            patched_code = replace_code(search_pattern, replace_pattern, code, expected_primary_count)
+            if patched_code is None:
                 return None
 
             # 2. Process follow-up replacements if specified
@@ -59,8 +115,8 @@ class TemplateEngine:
                 f_search = f.get("search_pattern", "")
                 f_replace = f.get("replace_pattern", "")
                 f_expected = f.get("expected_match_count", 1)
-                patched_code, f_count = re.subn(f_search, f_replace, patched_code, flags=re.MULTILINE)
-                if f_count != f_expected:
+                patched_code = replace_code(f_search, f_replace, patched_code, f_expected)
+                if patched_code is None:
                     return None
 
             # If replacement output is unchanged, fail closed
@@ -69,8 +125,7 @@ class TemplateEngine:
 
             # 3. Add imports if necessary
             for imp in additional_imports:
-                if imp not in patched_code:
-                    patched_code = f"{imp}\n" + patched_code
+                patched_code = add_module_import(patched_code, imp)
 
             # 4. Postcondition validation
             required_post = template.get("required_postconditions", [])
