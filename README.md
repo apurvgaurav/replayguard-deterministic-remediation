@@ -1,10 +1,34 @@
 # ReplayGuard
 
+[**Try ReplayGuard in your browser**](https://www.apurvgaurav.ai/replayguard#evaluation) · [Check all six scenarios](docs/browser-checks.md) · [Run the API locally](#reproduce-locally)
+
+**Would you release a code fix if two runs produced identical output?** ReplayGuard can still block it. If the template version changes between runs, the output may match byte for byte while the approval record points to two different versions.
+
+I built ReplayGuard to test when an AI-assisted code change should advance, stop or go to a reviewer. The browser demo uses fixed examples. This repository contains the Python reference API, a React dashboard and a separate check of the hosted demo.
+
+## Try a release decision
+
+Open the [guided evaluation](https://www.apurvgaurav.ai/replayguard#evaluation) and select **Run two-run verification**. Continue through the next two examples. You can use the demo without an account or an installation.
+
+| What happens | Decision | What you can inspect |
+| --- | --- | --- |
+| Both runs match and the checks pass | **ALLOW** | The saved approval and the applied change |
+| The second run produces different bytes | **BLOCK** | The original input after rollback |
+| No approved template covers the change | **REVIEW** | The reason the patch was skipped |
+
+Then select **Technical** and try **Template identity drift**. [The six-case guide](docs/browser-checks.md) shows which fields to compare in each downloaded report.
+
+## Research and implementation
+
+- [GAISS 2026 study](https://doi.org/10.1109/GAISS66401.2026.11779663) · A separate experiment with 500 synthetic examples per method. [View the benchmark results](https://www.apurvgaurav.ai/replayguard#study-results).
+- [U.S. Patent 12,670,085 B1 (PDF)](https://www.apurvgaurav.ai/records/us-12670085-b1.pdf) · This prototype illustrates selected concepts from the patent. An approval means only that the configured checks passed.
+- [AI Decision Replay](https://github.com/apurvgaurav/ai-decision-replay) · Explore the same AI governance question in support routing. Can you trace which policy changed a decision?
+
+Built by [Apurv Gaurav](https://www.apurvgaurav.ai/).
+
 [![ReplayGuard CI](https://github.com/apurvgaurav/replayguard-deterministic-remediation/actions/workflows/ci.yml/badge.svg)](https://github.com/apurvgaurav/replayguard-deterministic-remediation/actions/workflows/ci.yml)
 
-A patent-backed prototype for evidence-gated verification of deterministic code remediation. This repository demonstrates selected concepts associated with issued U.S. Patent US 12,670,085 B1. It is an explanatory prototype rather than a production security product.
-
-## Reviewer Preview
+## Local dashboard
 
 ![ReplayGuard ALLOW decision showing an active backend, trust-gate context, and reviewer-facing authorization evidence](assets/screenshots/final/08-hardened-authorization-evidence-allow.png)
 
@@ -182,6 +206,7 @@ This repository is a prototype designed to illustrate core flows. The implementa
 
 ## Technical Documents and Examples
 
+* [Six browser checks and expected decisions](docs/browser-checks.md)
 * [validation-plan.md](docs/validation-plan.md)
 * [architecture.md](docs/architecture.md)
 * [limitations.md](docs/limitations.md)
@@ -189,5 +214,3 @@ This repository is a prototype designed to illustrate core flows. The implementa
 * [differentiation.md](docs/differentiation.md)
 * [agent_patch_request.json](examples/ai-agent/agent_patch_request.json)
 * [sample-pr-gate-output.md](examples/cicd/sample-pr-gate-output.md)
-
-ReplayGuard’s purpose is not to automate every fix; it is to require reproducible evidence before an automated fix is authorized to move forward.

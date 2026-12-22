@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite this repository."
+type: software
+title: "ReplayGuard for verification of AI-assisted code remediation"
+authors:
+  - family-names: "Gaurav"
+    given-names: "Apurv"
+repository-code: "https://github.com/apurvgaurav/replayguard-deterministic-remediation"
+url: "https://www.apurvgaurav.ai/replayguard"
+keywords:
+  - "AI governance"
+  - "code remediation"
+  - "replay verification"
